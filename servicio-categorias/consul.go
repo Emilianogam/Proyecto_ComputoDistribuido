@@ -1,16 +1,17 @@
 package main
 
-// consul.go implementa el service discovery dinamico.
+// consul.go implementa el service discovery con un registro externo.
 //
-// Al arrancar, la instancia se registra sola en Consul: le dice su nombre,
-// su direccion y donde esta su health check. Consul se encarga de llamar a
-// /heartbeat cada 10 segundos y marcarla viva o caida.
+// Se usa solo cuando el sistema corre con Docker Compose, donde hay un
+// contenedor de Consul. Al arrancar, la instancia se registra sola: le dice
+// su nombre, su direccion y donde esta su health check. Al apagarse, se
+// borra sola del registro.
 //
-// Al apagarse, la instancia se borra sola del registro.
-//
-// La diferencia con la version anterior: antes el registro era un archivo
-// estatico que habia que editar a mano. Ahora las instancias aparecen y
-// desaparecen solas.
+// En Kubernetes esto no se usa. El cluster ya trae su propio service
+// discovery: cada Service tiene un nombre de DNS interno y el cluster sabe
+// que pods estan detras y cuales estan sanos. Por eso, si la variable
+// CONSUL_URL no viene definida, el servicio arranca sin registrarse en
+// ningun registro externo y todo sigue funcionando igual.
 
 import (
 	"bytes"
@@ -40,13 +41,21 @@ type consulServicio struct {
 	Check   consulCheck `json:"Check"`
 }
 
-var consulURL = "http://consul:8500"
+var consulURL = ""
+
+// consulActivo dice si hay un registro externo configurado. Si es false,
+// el service discovery lo hace el orquestador (Kubernetes) y aqui no hay
+// nada que registrar ni que borrar.
+var consulActivo = false
 
 // registrarEnConsul da de alta esta instancia en el registro de Consul.
 func registrarEnConsul(nombreServicio, instanciaID, puerto string) {
-	if v := os.Getenv("CONSUL_URL"); v != "" {
-		consulURL = v
+	consulURL = os.Getenv("CONSUL_URL")
+	if consulURL == "" {
+		log.Printf("sin CONSUL_URL: el service discovery lo hace el orquestador")
+		return
 	}
+	consulActivo = true
 
 	numPuerto, _ := strconv.Atoi(puerto)
 
@@ -94,6 +103,10 @@ func registrarEnConsul(nombreServicio, instanciaID, puerto string) {
 
 // borrarDeConsul quita esta instancia del registro.
 func borrarDeConsul(instanciaID string) {
+	if !consulActivo {
+		return
+	}
+
 	cliente := &http.Client{Timeout: 3 * time.Second}
 	req, _ := http.NewRequest("PUT", consulURL+"/v1/agent/service/deregister/"+instanciaID, nil)
 
@@ -106,15 +119,16 @@ func borrarDeConsul(instanciaID string) {
 	log.Printf("borrado de consul: %s", instanciaID)
 }
 
-// esperarApagado escucha la senal que Docker manda al detener el contenedor
-// y borra la instancia del registro antes de salir. Esto es el "borrado del
-// service registry" que pide la entrega.
+// esperarApagado escucha la senal de apagado que manda el orquestador.
+// Con Docker Compose aprovecha para borrarse del registro de Consul.
+// En Kubernetes solo sirve para terminar de forma limpia: el cluster manda
+// SIGTERM, saca al pod del Service y le da tiempo de cerrar antes de matarlo.
 func esperarApagado(instanciaID string) {
 	canal := make(chan os.Signal, 1)
 	signal.Notify(canal, syscall.SIGTERM, syscall.SIGINT)
 
 	<-canal
-	log.Printf("apagando %s, borrando del registro", instanciaID)
+	log.Printf("apagando %s", instanciaID)
 	borrarDeConsul(instanciaID)
 	os.Exit(0)
 }

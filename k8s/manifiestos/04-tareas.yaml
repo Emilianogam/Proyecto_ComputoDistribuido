@@ -1,0 +1,129 @@
+# ---------------------------------------------------------------------------
+# Microservicio 2: tareas
+# ---------------------------------------------------------------------------
+# Identico en estructura a usuarios: un Deployment con 3 replicas y un
+# Service que les da una direccion estable.
+#
+# La diferencia es que este si habla con los otros dos. Para armar el
+# resumen llama por gRPC a usuarios y a categorias, usando las direcciones
+# USUARIOS_GRPC y CATEGORIAS_GRPC que vienen del ConfigMap. Esas direcciones
+# ahora son nombres de Service, no contenedores: el cluster decide que pod
+# atiende cada llamada.
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tareas
+  namespace: distribuidos
+  labels:
+    app: tareas
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: tareas
+  template:
+    metadata:
+      labels:
+        app: tareas
+    spec:
+      # Pide al scheduler que, si puede, ponga cada replica en un nodo
+      # distinto. Asi si se cae un nodo entero no se van las tres.
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app: tareas
+
+      containers:
+        - name: tareas
+          image: proyecto/tareas:v1
+          # La imagen se construye en la Mac y se carga al cluster con
+          # "kind load". Sin esto, Kubernetes la buscaria en Docker Hub.
+          imagePullPolicy: IfNotPresent
+
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: grpc
+              containerPort: 9090
+
+          env:
+            # Downward API: el pod se entera de su propio nombre. Asi el
+            # header X-Instancia dice que pod contesto, igual que antes decia
+            # que contenedor contestaba, pero ahora sin escribirlo a mano.
+            - name: INSTANCIA_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: NODO
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: app-credenciales
+                  key: DATABASE_URL
+            - name: OTEL_SERVICE_NAME
+              value: tareas
+          envFrom:
+            - configMapRef:
+                name: app-config
+
+          # Las dos sondas usan el mismo endpoint /heartbeat que ya existia
+          # para Consul. Cambio quien pregunta: antes era Consul, ahora es el
+          # kubelet del nodo.
+          #
+          #   readiness -> ¿puede recibir trafico? Si falla, el Service lo
+          #                saca de la rotacion pero no lo mata.
+          #   liveness  -> ¿sigue vivo? Si falla, Kubernetes reinicia el pod.
+          readinessProbe:
+            httpGet:
+              path: /heartbeat
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /heartbeat
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+
+          resources:
+            requests:
+              memory: "32Mi"
+              cpu: "10m"
+            limits:
+              memory: "128Mi"
+
+---
+# El Service es la direccion estable del servicio. Los pods van y vienen con
+# IPs distintas; el Service se llama siempre "tareas" y el cluster reparte
+# las peticiones entre los pods sanos que tenga detras.
+#
+# Esto es el service discovery nativo de Kubernetes, y es lo que reemplaza a
+# Consul: no hay que registrar nada, el cluster ya sabe que pods existen
+# porque es el quien los creo.
+apiVersion: v1
+kind: Service
+metadata:
+  name: tareas
+  namespace: distribuidos
+  labels:
+    app: tareas
+spec:
+  selector:
+    app: tareas
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+    - name: grpc
+      port: 9090
+      targetPort: grpc

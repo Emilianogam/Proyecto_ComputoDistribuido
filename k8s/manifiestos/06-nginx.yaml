@@ -1,0 +1,194 @@
+# ---------------------------------------------------------------------------
+# nginx: reverse proxy y gateway
+# ---------------------------------------------------------------------------
+# Que cambia respecto a Docker Compose:
+#
+#   Antes nginx tenia un bloque "upstream" por servicio con las tres
+#   instancias escritas a mano, y el repartia con round robin.
+#
+#   Ahora nginx reenvia al nombre del Service y punto. Quien reparte entre
+#   los 3 pods es el propio Kubernetes. nginx se queda con el otro trabajo:
+#   ser la unica puerta de entrada y rutear por la ruta de la URL.
+#
+# Por eso ya no hay bloques upstream aqui. No se perdio el balanceo, se movio
+# al cluster, que es quien sabe en tiempo real que pods estan sanos.
+#
+# La configuracion no va dentro de la imagen: va en un ConfigMap y se monta
+# como archivo. Asi se puede cambiar sin reconstruir nada.
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nginx-config
+  namespace: distribuidos
+data:
+  nginx.conf: |
+    events {
+        worker_connections 1024;
+    }
+
+    http {
+        # El log dice a donde se reenvio cada peticion. En Kubernetes eso es
+        # la IP del Service, no la del pod, porque el reparto lo hace el
+        # cluster mas abajo. Para ver que pod contesto esta el header
+        # X-Instancia que pone el propio servicio.
+        log_format gateway '$request -> $upstream_addr ($status) $request_time s';
+        access_log /dev/stdout gateway;
+        error_log  /dev/stderr warn;
+
+        # ------------------------------------------------------------------
+        # Puerto 8000: API HTTP, la que usa el navegador
+        # ------------------------------------------------------------------
+        server {
+            listen 8000;
+
+            # El frontend corre en otro origen, asi que el navegador necesita
+            # permiso explicito para llamar aqui.
+            add_header Access-Control-Allow-Origin   "*" always;
+            add_header Access-Control-Allow-Methods  "GET, POST, PUT, DELETE, OPTIONS" always;
+            add_header Access-Control-Allow-Headers  "Content-Type" always;
+            add_header Access-Control-Expose-Headers "X-Instancia, X-Nodo" always;
+
+            if ($request_method = OPTIONS) {
+                return 204;
+            }
+
+            proxy_set_header Host            $host;
+            proxy_set_header X-Real-IP       $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+
+            # El primer segmento de la ruta decide el servicio. "usuarios" es
+            # el nombre de un Service de Kubernetes; el DNS interno lo
+            # resuelve y el cluster elige el pod.
+            location /usuarios {
+                proxy_pass http://usuarios:8080;
+            }
+
+            location /tareas {
+                proxy_pass http://tareas:8080;
+            }
+
+            location /categorias {
+                proxy_pass http://categorias:8080;
+            }
+
+            location = /salud {
+                return 200 "nginx ok\n";
+            }
+        }
+
+        # ------------------------------------------------------------------
+        # Puertos 9001, 9002 y 9003: API gRPC
+        # ------------------------------------------------------------------
+        # Un puerto por servicio, para poder probarlos desde fuera con
+        # grpcurl. La comunicacion gRPC entre servicios NO pasa por aqui:
+        # esa va directo de pod a pod, cifrada por Linkerd.
+        server {
+            listen 9001;
+            http2 on;
+            location / {
+                grpc_pass grpc://usuarios:9090;
+            }
+        }
+
+        server {
+            listen 9002;
+            http2 on;
+            location / {
+                grpc_pass grpc://tareas:9090;
+            }
+        }
+
+        server {
+            listen 9003;
+            http2 on;
+            location / {
+                grpc_pass grpc://categorias:9090;
+            }
+        }
+    }
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nginx
+  namespace: distribuidos
+  labels:
+    app: nginx
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: nginx
+  template:
+    metadata:
+      labels:
+        app: nginx
+    spec:
+      containers:
+        - name: nginx
+          # Imagen oficial sin modificar. Toda la configuracion entra por el
+          # volumen de abajo, asi que no hay que construir una imagen propia.
+          image: nginx:1.27-alpine
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8000
+            - name: grpc-usr
+              containerPort: 9001
+            - name: grpc-tar
+              containerPort: 9002
+            - name: grpc-cat
+              containerPort: 9003
+          volumeMounts:
+            - name: config
+              mountPath: /etc/nginx/nginx.conf
+              subPath: nginx.conf
+          readinessProbe:
+            httpGet:
+              path: /salud
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          resources:
+            requests:
+              memory: "32Mi"
+              cpu: "10m"
+            limits:
+              memory: "128Mi"
+      volumes:
+        - name: config
+          configMap:
+            name: nginx-config
+
+---
+# NodePort abre estos puertos en todos los nodos del cluster. El archivo de
+# kind los mapea a la Mac, por eso se sigue entrando por localhost:8000 igual
+# que antes.
+apiVersion: v1
+kind: Service
+metadata:
+  name: nginx
+  namespace: distribuidos
+spec:
+  type: NodePort
+  selector:
+    app: nginx
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+      nodePort: 30800
+    - name: grpc-usr
+      port: 9001
+      targetPort: grpc-usr
+      nodePort: 30901
+    - name: grpc-tar
+      port: 9002
+      targetPort: grpc-tar
+      nodePort: 30902
+    - name: grpc-cat
+      port: 9003
+      targetPort: grpc-cat
+      nodePort: 30903

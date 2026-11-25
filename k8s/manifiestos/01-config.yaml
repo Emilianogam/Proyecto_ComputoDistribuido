@@ -1,0 +1,37 @@
+# ---------------------------------------------------------------------------
+# Configuracion compartida de los servicios
+# ---------------------------------------------------------------------------
+# En Kubernetes la configuracion no va dentro de la imagen. Va aparte, en dos
+# objetos distintos segun si es sensible o no:
+#
+#   ConfigMap -> configuracion normal, visible
+#   Secret    -> datos sensibles, como la cadena de conexion con contrasena
+#
+# Asi la misma imagen sirve para desarrollo y para produccion: lo unico que
+# cambia es el ConfigMap y el Secret que se le montan.
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: app-config
+  namespace: distribuidos
+data:
+  # A donde manda las trazas cada servicio (pilar de observabilidad).
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger.observabilidad:4318"
+
+  # Direcciones gRPC de los otros servicios. Son nombres de Service de
+  # Kubernetes: el DNS interno los resuelve y el cluster reparte entre los
+  # pods que haya detras. Ya no apuntan a un contenedor concreto.
+  USUARIOS_GRPC: "usuarios:9090"
+  CATEGORIAS_GRPC: "categorias:9090"
+
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: app-credenciales
+  namespace: distribuidos
+type: Opaque
+stringData:
+  # "postgres" en medio de la cadena es el nombre del Service, no una IP.
+  DATABASE_URL: postgres://postgres:postgres@postgres:5432/distribuidos?sslmode=disable

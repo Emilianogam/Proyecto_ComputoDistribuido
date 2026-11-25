@@ -1,0 +1,115 @@
+# ---------------------------------------------------------------------------
+# Base de datos
+# ---------------------------------------------------------------------------
+# Postgres es el unico componente con estado del sistema. Por eso usa un
+# PersistentVolumeClaim: un pedazo de disco que sobrevive aunque el pod se
+# muera o se reprograme a otro nodo. Los servicios, en cambio, son stateless
+# y se pueden borrar y recrear sin perder nada.
+
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-datos
+  namespace: distribuidos
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+
+---
+# Las credenciales no van escritas en el Deployment. Van en un Secret, que es
+# el objeto de Kubernetes para datos sensibles.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: postgres-credenciales
+  namespace: distribuidos
+type: Opaque
+stringData:
+  POSTGRES_USER: postgres
+  POSTGRES_PASSWORD: postgres
+  POSTGRES_DB: distribuidos
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  namespace: distribuidos
+spec:
+  # Una sola replica: es una base de datos, no se puede replicar asi nada mas.
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: postgres
+      annotations:
+        # Postgres habla primero en su protocolo, antes de que hable el
+        # cliente. Linkerd no puede inspeccionar ese trafico, asi que se le
+        # marca el puerto como opaco: lo cifra pero no intenta entenderlo.
+        config.linkerd.io/opaque-ports: "5432"
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: postgres
+              containerPort: 5432
+          envFrom:
+            - secretRef:
+                name: postgres-credenciales
+          env:
+            # Los datos van en un subdirectorio porque el volumen que monta
+            # Kubernetes trae una carpeta lost+found que Postgres rechaza.
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          volumeMounts:
+            - name: datos
+              mountPath: /var/lib/postgresql/data
+          # readinessProbe: cuando esto pasa, el Service empieza a mandarle
+          # trafico. livenessProbe: si esto falla, Kubernetes reinicia el pod.
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres"]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres"]
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          resources:
+            requests:
+              memory: "128Mi"
+              cpu: "50m"
+            limits:
+              memory: "512Mi"
+      volumes:
+        - name: datos
+          persistentVolumeClaim:
+            claimName: postgres-datos
+
+---
+# El Service le da a Postgres un nombre fijo dentro del cluster: "postgres".
+# Los servicios se conectan a ese nombre y el DNS interno de Kubernetes lo
+# resuelve. Si el pod se muere y se recrea con otra IP, el nombre no cambia.
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: distribuidos
+spec:
+  selector:
+    app: postgres
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: 5432

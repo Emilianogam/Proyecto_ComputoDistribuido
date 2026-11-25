@@ -1,0 +1,44 @@
+# Definicion del cluster de kind.
+#
+# kind levanta un cluster de Kubernetes usando contenedores de Docker como
+# nodos. Aqui son tres: uno de control y dos trabajadores. El de control
+# corre el cerebro del cluster (API, scheduler, etcd) y los trabajadores son
+# donde se colocan los pods de la aplicacion.
+#
+# Si la laptop se queda sin memoria, borra los dos bloques "role: worker"
+# de abajo y vuelve a crear el cluster: con un solo nodo todo sigue
+# funcionando igual, nada mas que los pods caen todos en el mismo nodo.
+#
+# extraPortMappings abre puertos del nodo hacia la Mac, para poder entrar
+# desde el navegador en localhost como antes.
+
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: distribuidos
+
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      # frontend
+      - containerPort: 30300
+        hostPort: 3000
+        protocol: TCP
+      # nginx, API HTTP
+      - containerPort: 30800
+        hostPort: 8000
+        protocol: TCP
+      # nginx, gRPC de usuarios
+      - containerPort: 30901
+        hostPort: 9001
+        protocol: TCP
+      # nginx, gRPC de tareas
+      - containerPort: 30902
+        hostPort: 9002
+        protocol: TCP
+      # nginx, gRPC de categorias
+      - containerPort: 30903
+        hostPort: 9003
+        protocol: TCP
+
+  - role: worker
+  - role: worker

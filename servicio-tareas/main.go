@@ -18,10 +18,16 @@ var store *Store
 // Lo mandamos en un header para poder ver el balanceo en la demo.
 var instanciaID = "desconocida"
 
+// nodo es el nodo del cluster donde Kubernetes coloco este pod. Lo manda en
+// un header para que en la demo se vea que las replicas estan repartidas
+// entre nodos distintos. Con Docker Compose queda vacio.
+var nodo = ""
+
 func conHeaders(siguiente http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("X-Instancia", instanciaID)
+		w.Header().Set("X-Nodo", nodo)
 		siguiente(w, r)
 	}
 }
@@ -128,6 +134,7 @@ func main() {
 	if v := os.Getenv("INSTANCIA_ID"); v != "" {
 		instanciaID = v
 	}
+	nodo = os.Getenv("NODO")
 
 	store = NuevoStore(os.Getenv("DATABASE_URL"))
 
@@ -142,7 +149,6 @@ func main() {
 	// y se borra del registro cuando el contenedor se detiene.
 	registrarEnConsul("tareas", instanciaID, puerto)
 	go esperarApagado(instanciaID)
-
 
 	// Servidor gRPC, en paralelo al servidor HTTP.
 	puertoGRPC := os.Getenv("GRPC_PORT")

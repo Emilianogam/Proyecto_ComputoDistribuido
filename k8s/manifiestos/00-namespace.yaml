@@ -1,0 +1,13 @@
+# Un namespace es una division logica dentro del cluster. Todo lo de este
+# proyecto vive aqui, separado de lo que Kubernetes corre por su cuenta.
+#
+# La anotacion de linkerd es la que activa el mTLS: cuando esta puesta,
+# Linkerd le mete un proxy al lado a cada pod que se cree en este namespace,
+# y ese proxy cifra todo el trafico entre pods sin que el codigo se entere.
+
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: distribuidos
+  annotations:
+    linkerd.io/inject: enabled
