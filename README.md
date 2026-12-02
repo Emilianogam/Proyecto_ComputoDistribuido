@@ -76,7 +76,7 @@ el CLI de `linkerd`. Los tres scripts se corren en orden y se pueden repetir:
 | API (gateway nginx) | <http://localhost:8000> |
 | Grafana | <http://localhost:8000/grafana/> |
 | Jaeger | <http://localhost:8000/jaeger/> |
-| gRPC | `localhost:9001` usuarios, `9002` tareas, `9003` categorias |
+| gRPC | `127.0.0.1:9001` usuarios, `9002` tareas, `9003` categorias |
 
 Para borrar todo: `kind delete cluster --name distribuidos`.
 
@@ -103,15 +103,18 @@ kubectl -n distribuidos exec deploy/usuarios -c usuarios -- wget -qO- localhost:
 kubectl -n distribuidos logs -l app=usuarios -c usuarios --tail=5
 
 # Comunicacion entre servicios por gRPC (tareas llama a usuarios y categorias)
-grpcurl -plaintext localhost:9002 tareas.Tareas/Resumen
+grpcurl -plaintext 127.0.0.1:9002 list
+grpcurl -plaintext 127.0.0.1:9002 tareas.Tareas/Resumen
 ```
 
-Si grpcurl no esta instalado, se puede correr con Docker apuntando al puerto
-de la maquina:
+Para gRPC se usa `127.0.0.1` y no `localhost`. kind abre los puertos solo en
+IPv4, y en macOS `localhost` se resuelve primero a la direccion IPv6 `::1`. El
+navegador reintenta solo por IPv4 cuando falla; grpcurl no, y la conexion se
+rechaza.
 
-```bash
-docker run --rm fullstorydev/grpcurl:latest -plaintext host.docker.internal:9002 tareas.Tareas/Resumen
-```
+En la respuesta del resumen pueden faltar los conteos. No es un error: en
+protobuf los campos con valor cero no se transmiten, y grpcurl no imprime lo
+que no llego. Con datos en la base aparecen.
 
 ### Salida de las pruebas
 

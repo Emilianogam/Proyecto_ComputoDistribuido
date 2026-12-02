@@ -345,7 +345,7 @@ hist.append(tabla([
     ["El cluster repone pods caidos",
      "kubectl -n distribuidos delete pod -l app=usuarios"],
     ["Comunicacion entre servicios por gRPC",
-     "grpcurl -plaintext localhost:9002 tareas.Tareas/Resumen"],
+     "grpcurl -plaintext 127.0.0.1:9002 tareas.Tareas/Resumen"],
     ["Metricas", "Tablero de Grafana, o el endpoint /metrics de un pod"],
     ["Logs", "Panel de logs del tablero, consultando Loki"],
     ["Trazas", "Jaeger, buscando una peticion a /tareas/resumen"],
