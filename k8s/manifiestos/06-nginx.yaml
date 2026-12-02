@@ -75,6 +75,16 @@ data:
             # Las herramientas de observabilidad se sirven por aqui para
             # no abrir mas puertos en el cluster. El gateway sigue siendo la
             # unica puerta de entrada, tambien para ellas.
+            #
+            # Estas dos van con variable y resolver a proposito. nginx
+            # resuelve los nombres fijos al arrancar, y si alguno no existe
+            # se niega a arrancar. Grafana y Jaeger se instalan despues que
+            # la aplicacion, asi que con nombre fijo nginx no levantaria en
+            # un cluster nuevo. Con variable, el nombre se resuelve hasta que
+            # llega una peticion, y si todavia no existen solo esa ruta da
+            # error; el resto del gateway funciona igual.
+            #
+            # 10.96.0.10 es el DNS interno del cluster en kind.
             location /grafana/ {
                 resolver 10.96.0.10 valid=10s ipv6=off;
                 set $grafana grafana.observabilidad.svc.cluster.local;

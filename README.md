@@ -10,6 +10,7 @@ Proyecto final de Computo Distribuido.
 | 2 | Service discovery dinamico con **Consul**, y **nginx** como reverse proxy, gateway y load balancer |
 | 3 | **gRPC con protobuf** en la capa de backends: comunicacion entre servicios y entre el load balancer y los servicios |
 | 4 | **Apache Kafka**: cola de mensajeria asincrona con un topico por servicio |
+| Final | **Kubernetes**: 3 microservicios con 3 replicas cada uno, **mTLS con Linkerd** y los **tres pilares de la observabilidad** (logs, metricas y trazas) |
 
 En la entrega 2 el middleware escrito en Go se reemplazo por nginx, y el
 archivo estatico `services.json` se reemplazo por el registro de Consul.
@@ -22,7 +23,164 @@ En la entrega 4 se agrego Kafka. gRPC y Kafka resuelven cosas distintas y
 conviven: gRPC es sincrono, el que llama espera la respuesta; Kafka es
 asincrono, el que publica no espera a nadie.
 
-## Arquitectura actual
+## Entrega final: Kubernetes
+
+La documentacion tecnica completa y el diagrama de componentes estan en
+[`doc/Docs_0261310_Emiliano_Garcia_Mendez.pdf`](doc/Docs_0261310_Emiliano_Garcia_Mendez.pdf).
+
+El sistema corre en un cluster de Kubernetes creado con kind, con tres
+nodos: uno de control y dos trabajadores. Cada microservicio es un
+Deployment con 3 replicas, repartidas entre los nodos.
+
+| Requisito | Como se cumple |
+|---|---|
+| Cluster de Kubernetes | kind, 3 nodos. Definido en `k8s/kind-cluster.yaml` |
+| 3 microservicios con 3 replicas | Un Deployment por servicio con `replicas: 3`. El ReplicaSet de cada uno repone los pods que se caigan |
+| Comunicacion con mTLS | Linkerd inyecta un proxy en cada pod. Los proxies se autentican con certificado por los dos lados y cifran todo el trafico entre pods |
+| Logs | JSON a la salida estandar, recolectados por Promtail y guardados en Loki |
+| Metricas | Endpoint `/metrics` en cada pod, leido por Prometheus |
+| Trazas | Propagacion W3C `traceparent` entre servicios y envio por OTLP a Jaeger |
+
+Grafana junta las tres fuentes en un tablero. Como cada linea de log lleva el
+`trace_id`, se puede saltar de un log a la traza completa de esa peticion.
+
+### Que cambio respecto a Docker Compose
+
+| Antes | Ahora |
+|---|---|
+| `usuarios-1`, `usuarios-2` y `usuarios-3` escritos a mano | Un Deployment con `replicas: 3` |
+| Consul como registro de servicios | El Service de Kubernetes. Consul se retiro |
+| Consul revisaba `/heartbeat` | Las probes de readiness y liveness revisan el mismo `/heartbeat` |
+| nginx repartia entre las 3 instancias | nginx reenvia al Service y el reparto se hace dentro del cluster |
+| Trafico sin cifrar entre contenedores | mTLS entre todos los pods |
+| Logs de texto | Logs JSON, metricas y trazas |
+
+nginx se conserva como gateway: sigue siendo la unica entrada al backend.
+Kafka no se desplego en el cluster por limites de memoria; el codigo que
+publica eventos sigue en los servicios y tolera su ausencia.
+
+### Como correrlo
+
+Requisitos: Docker Desktop con al menos 6 GB de memoria, `kind`, `kubectl` y
+el CLI de `linkerd`. Los tres scripts se corren en orden y se pueden repetir:
+
+```bash
+./k8s/levantar.sh          # cluster, imagenes y aplicacion
+./k8s/linkerd.sh           # service mesh y mTLS
+./k8s/observabilidad.sh    # Jaeger, Prometheus, Loki, Promtail y Grafana
+```
+
+| Que | Donde |
+|---|---|
+| Frontend | <http://localhost:3000> |
+| API (gateway nginx) | <http://localhost:8000> |
+| Grafana | <http://localhost:8000/grafana/> |
+| Jaeger | <http://localhost:8000/jaeger/> |
+| gRPC | `localhost:9001` usuarios, `9002` tareas, `9003` categorias |
+
+Para borrar todo: `kind delete cluster --name distribuidos`.
+
+### Como probarlo
+
+```bash
+# Los pods, y en que nodo quedo cada uno
+kubectl -n distribuidos get pods -o wide
+
+# Que el trafico entre servicios va cifrado
+linkerd viz edges deployment -n distribuidos
+
+# Trafico, tasa de exito y latencia por servicio, medidos por el mesh
+linkerd viz stat deploy -n distribuidos
+
+# El cluster se cura solo: se borran los pods y el ReplicaSet los repone
+kubectl -n distribuidos delete pod -l app=usuarios --wait=false
+kubectl -n distribuidos get pods -l app=usuarios
+
+# Metricas de un pod
+kubectl -n distribuidos exec deploy/usuarios -c usuarios -- wget -qO- localhost:8080/metrics
+
+# Logs en JSON
+kubectl -n distribuidos logs -l app=usuarios -c usuarios --tail=5
+
+# Comunicacion entre servicios por gRPC (tareas llama a usuarios y categorias)
+grpcurl -plaintext localhost:9002 tareas.Tareas/Resumen
+```
+
+Si grpcurl no esta instalado, se puede correr con Docker apuntando al puerto
+de la maquina:
+
+```bash
+docker run --rm fullstorydev/grpcurl:latest -plaintext host.docker.internal:9002 tareas.Tareas/Resumen
+```
+
+### Salida de las pruebas
+
+Trafico cifrado entre servicios (`linkerd viz edges`):
+
+```
+SRC          DST          SRC_NS         DST_NS         SECURED
+categorias   postgres     distribuidos   distribuidos   √
+nginx        categorias   distribuidos   distribuidos   √
+nginx        tareas       distribuidos   distribuidos   √
+nginx        usuarios     distribuidos   distribuidos   √
+tareas       categorias   distribuidos   distribuidos   √
+tareas       postgres     distribuidos   distribuidos   √
+tareas       usuarios     distribuidos   distribuidos   √
+usuarios     postgres     distribuidos   distribuidos   √
+```
+
+Prometheus guardando metricas de los tres servicios:
+
+```
+{"metric":{"servicio":"usuarios"},"value":[1795663539.657,"20"]}
+{"metric":{"servicio":"categorias"},"value":[1795663539.657,"20"]}
+{"metric":{"servicio":"tareas"},"value":[1795663539.657,"25"]}
+```
+
+Jaeger recibiendo trazas de los tres:
+
+```
+{"data":["tareas","usuarios","categorias"],"total":3}
+```
+
+Una sola peticion a `/tareas/resumen`, vista en los logs de Loki: tres
+servicios, tres pods y el mismo `trace_id`.
+
+```
+tareas      tareas-6fdb8565cc-gfskd         GET /tareas/resumen -> 200   trace=eb8ab5f0231ef61e1ada543065a2244c
+categorias  categorias-55f99d5499-4mbwp     /categorias.Categorias/Contar  trace=eb8ab5f0231ef61e1ada543065a2244c
+usuarios    usuarios-6ddbfbb54-gztp7        /usuarios.Usuarios/Contar      trace=eb8ab5f0231ef61e1ada543065a2244c
+```
+
+### Archivos de la entrega final
+
+```
+k8s/
+├── kind-cluster.yaml        el cluster: 3 nodos y puertos hacia la maquina
+├── levantar.sh              script 1
+├── linkerd.sh               script 2
+├── observabilidad.sh        script 3
+├── manifiestos/
+│   ├── 00-namespace.yaml    namespace con la marca que activa Linkerd
+│   ├── 01-config.yaml       ConfigMap y Secret
+│   ├── 02-postgres.yaml     base de datos con volumen persistente
+│   ├── 03-usuarios.yaml     Deployment de 3 replicas, probes y Service
+│   ├── 04-tareas.yaml       idem
+│   ├── 05-categorias.yaml   idem
+│   ├── 06-nginx.yaml        gateway; su configuracion va en un ConfigMap
+│   └── 07-frontend.yaml
+└── observabilidad/          Jaeger, Prometheus, Loki, Promtail y Grafana
+
+servicio-*/observabilidad.go los tres pilares, escritos con la libreria estandar
+doc/                         el PDF y los diagramas
+```
+
+Lo que sigue en este README documenta las entregas 1 a 4, con Docker Compose.
+Esos archivos (`docker-compose.yml`, `setup.sh` y la carpeta `nginx/`) se
+conservan, pero el cluster no los usa: la configuracion de nginx que corre en
+Kubernetes esta en `k8s/manifiestos/06-nginx.yaml`.
+
+## Arquitectura con Docker Compose (entregas 1 a 4)
 
 ```
                        navegador
@@ -448,7 +606,7 @@ El campo `instancia` dice que contenedor publico el evento y el campo
 
 
 
-## Como correrlo
+## Como correr la version con Docker Compose
 
 Requisito unico: Docker Desktop instalado y corriendo.
 
@@ -465,7 +623,7 @@ docker compose up -d
 
 Luego abre <http://localhost:3000>.
 
-## Como probarlo
+## Como probar la version con Docker Compose
 
 ```bash
 # Registro de servicios en Consul, con el estado de cada instancia
@@ -548,16 +706,17 @@ proyecto-distribuido/
     └── Dockerfile
 ```
 
-## Pendientes para la entrega final
-
-Los upstreams de nginx estan escritos a mano en `nginx.conf`. El siguiente
-paso natural es generarlos desde el registro de Consul con `consul-template`,
-para que nginx tambien se entere solo cuando aparece o desaparece una
-instancia.
+## Limitaciones conocidas
 
 La base de datos es un punto unico de falla: los tres servicios dependen de
-una sola instancia de PostgreSQL.
+una sola replica de PostgreSQL. Se resolveria con replicacion o con un
+operador de Postgres para Kubernetes.
+
+Las trazas se guardan en memoria en Jaeger y se pierden si se reinicia.
 
 El cliente gRPC de `clientes.go` abre una conexion nueva en cada llamada.
 Para produccion convendria mantener las conexiones abiertas y reutilizarlas,
 porque gRPC esta disenado para eso.
+
+Kafka y el servicio de auditoria no se desplegaron en el cluster por limites
+de memoria de la maquina. Siguen funcionando en la version con Docker Compose.

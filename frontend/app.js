@@ -52,8 +52,9 @@ async function descubrirReplicas() {
 
   for (const servicio of SERVICIOS) {
     encontrados[servicio] = {};
-    // Seis vueltas por servicio: suficiente para que el reparto del cluster
-    // toque las tres replicas.
+    // Veinte vueltas por servicio. El reparto no va en orden: Linkerd manda
+    // mas trafico al pod que conteste mas rapido. Con pocas vueltas, a veces
+    // a una replica no le toca y no aparece en la lista aunque exista.
     for (let i = 0; i < 20; i++) {
       try {
         const { instancia, nodo } = await peticion("/" + servicio);

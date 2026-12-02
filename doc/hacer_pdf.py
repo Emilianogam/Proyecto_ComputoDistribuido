@@ -127,8 +127,8 @@ hist.append(p(
 hist.append(p(
     "El navegador solo conoce dos direcciones: el frontend y el gateway. No "
     "sabe cuantas replicas hay ni donde estan. nginx tampoco conoce pods "
-    "individuales: reenvia al nombre del Service y es Kubernetes quien elige "
-    "la replica concreta que atiende cada peticion."))
+    "individuales: reenvia al nombre del Service, y la replica concreta que "
+    "atiende cada peticion se decide dentro del cluster."))
 hist.append(PageBreak())
 hist += figura("/home/claude/doc/d1.png",
                "Figura 1. Diagrama de componentes de la aplicacion y camino "
@@ -340,10 +340,12 @@ hist.append(tabla([
      "Peticiones repetidas a /usuarios, observando la cabecera X-Instancia"],
     ["Cifrado entre servicios",
      "linkerd viz edges deployment -n distribuidos"],
-    ["Certificado de un pod",
-     "linkerd identity -n distribuidos NOMBRE_DEL_POD"],
+    ["Trafico, exito y latencia medidos por el mesh",
+     "linkerd viz stat deploy -n distribuidos"],
+    ["El cluster repone pods caidos",
+     "kubectl -n distribuidos delete pod -l app=usuarios"],
     ["Comunicacion entre servicios por gRPC",
-     "grpcurl -plaintext nginx:9002 tareas.Tareas/Resumen"],
+     "grpcurl -plaintext localhost:9002 tareas.Tareas/Resumen"],
     ["Metricas", "Tablero de Grafana, o el endpoint /metrics de un pod"],
     ["Logs", "Panel de logs del tablero, consultando Loki"],
     ["Trazas", "Jaeger, buscando una peticion a /tareas/resumen"],
@@ -368,8 +370,11 @@ hist.append(p(
 hist.append(p(
     "El balanceo tambien cambio de dueno. En la version con Docker Compose lo "
     "hacia nginx, con las tres instancias escritas en su configuracion y un "
-    "reparto por turnos. Ahora lo hace Kubernetes, que reparte de forma "
-    "aleatoria entre los pods sanos. nginx conserva el papel de gateway."))
+    "reparto por turnos. Ahora el Service define que pods forman el grupo, "
+    "y el proxy de Linkerd del pod que llama elige a cual mandar cada "
+    "peticion. No reparte por turnos: manda mas trafico al pod que esta "
+    "contestando mas rapido, lo que evita cargar a una replica lenta. nginx "
+    "conserva el papel de gateway."))
 hist.append(p(
     "Quedan limitaciones conocidas. PostgreSQL corre con una sola replica y "
     "sigue siendo un punto unico de falla, lo que se resolveria con una "
