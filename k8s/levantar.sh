@@ -119,8 +119,9 @@ echo ""
 echo "[6/6] Probando el sistema..."
 echo ""
 
-kubectl -n "$NS" get pods -o wide --no-headers \
-  | awk '{printf "      %-28s %-10s %s\n", $1, $3, $7}'
+kubectl -n "$NS" get pods --no-headers \
+  -o custom-columns='POD:.metadata.name,ESTADO:.status.phase,NODO:.spec.nodeName' \
+  | awk '{printf "      %-30s %-10s %s\n", $1, $2, $3}'
 echo ""
 
 for servicio in usuarios tareas categorias; do

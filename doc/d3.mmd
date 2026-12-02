@@ -1,0 +1,26 @@
+flowchart TB
+    svc["usuarios, tareas y categorias<br/>9 pods en total"]
+
+    nodo["archivos de log<br/>del nodo"]
+    pt["Promtail<br/>DaemonSet"]
+
+    pr["Prometheus"]
+    lo["Loki"]
+    ja["Jaeger"]
+    gr["Grafana"]
+
+    svc -->|"METRICAS<br/>expone /metrics,<br/>Prometheus lo lee cada 10 s"| pr
+    svc -->|"LOGS<br/>imprime JSON<br/>a la salida estandar"| nodo
+    nodo --> pt --> lo
+    svc -->|"TRAZAS<br/>manda spans por OTLP<br/>cada 2 segundos"| ja
+
+    pr --> gr
+    lo --> gr
+    ja --> gr
+
+    classDef s fill:#eef2ff,stroke:#4338ca;
+    classDef t fill:#fdf4e3,stroke:#b45309;
+    classDef g fill:#dcfce7,stroke:#15803d;
+    class svc s;
+    class pr,lo,ja,nodo,pt t;
+    class gr g;

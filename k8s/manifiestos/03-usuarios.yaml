@@ -26,6 +26,13 @@ spec:
     metadata:
       labels:
         app: usuarios
+      annotations:
+        # Prometheus busca estas anotaciones para saber a quien leerle las
+        # metricas. Sin lista escrita a mano: si escalo a 5 replicas, las
+        # nuevas traen la anotacion y Prometheus las encuentra solas.
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: "/metrics"
     spec:
       # Pide al scheduler que, si puede, ponga cada replica en un nodo
       # distinto. Asi si se cae un nodo entero no se van las tres.

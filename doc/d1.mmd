@@ -1,0 +1,31 @@
+flowchart TB
+    nav["Navegador del usuario"]
+
+    subgraph cluster["Cluster de Kubernetes (kind: 1 nodo de control + 2 trabajadores)"]
+      direction TB
+      subgraph app["namespace: distribuidos"]
+        direction TB
+        fe["frontend<br/>1 pod"]
+        ng["nginx<br/>reverse proxy y gateway<br/>1 pod"]
+        us["usuarios<br/>3 replicas<br/>HTTP 8080 / gRPC 9090"]
+        ta["tareas<br/>3 replicas<br/>HTTP 8080 / gRPC 9090"]
+        ca["categorias<br/>3 replicas<br/>HTTP 8080 / gRPC 9090"]
+        pg[("PostgreSQL<br/>1 pod, volumen persistente")]
+      end
+    end
+
+    nav -->|"carga la pagina, :3000"| fe
+    fe -.->|"el JS servido aqui llama<br/>al gateway desde el navegador, :8000"| ng
+    ng -->|HTTP| us
+    ng -->|HTTP| ta
+    ng -->|HTTP| ca
+    ta -->|gRPC| us
+    ta -->|gRPC| ca
+    us --> pg
+    ta --> pg
+    ca --> pg
+
+    classDef borde fill:#eef2ff,stroke:#4338ca,stroke-width:1px;
+    classDef datos fill:#fdf4e3,stroke:#b45309,stroke-width:1px;
+    class fe,ng,us,ta,ca borde;
+    class pg datos;

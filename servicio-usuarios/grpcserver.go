@@ -63,7 +63,9 @@ func arrancarGRPC(puerto string) {
 		log.Fatalf("no se pudo abrir el puerto grpc %s: %v", puerto, err)
 	}
 
-	servidor := grpc.NewServer()
+	// El interceptor envuelve todas las llamadas gRPC: continua la traza
+	// que venga en los metadatos, la mide y la registra.
+	servidor := grpc.NewServer(grpc.UnaryInterceptor(interceptorGRPCServidor))
 	pb.RegisterUsuariosServer(servidor, &servidorUsuarios{})
 
 	// La reflexion deja que grpcurl descubra los metodos sin tener

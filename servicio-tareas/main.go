@@ -136,6 +136,11 @@ func main() {
 	}
 	nodo = os.Getenv("NODO")
 
+	// Los tres pilares: logs en JSON, metricas en /metrics y trazas a Jaeger.
+	// Va antes que todo lo demas para que el resto del arranque ya quede
+	// registrado.
+	arrancarObservabilidad("tareas")
+
 	store = NuevoStore(os.Getenv("DATABASE_URL"))
 
 	// Dentro de Docker todos escuchan en 8080. PORT existe para
@@ -162,10 +167,15 @@ func main() {
 	arrancarKafka("tareas")
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/tareas", conHeaders(tareasHandler))
-	mux.HandleFunc("/tareas/resumen", conHeaders(resumenHandler))
-	mux.HandleFunc("/tareas/", conHeaders(tareaHandler))
+	mux.HandleFunc("/tareas", observar("/tareas", conHeaders(tareasHandler)))
+	mux.HandleFunc("/tareas/resumen", observar("/tareas/resumen", conHeaders(resumenHandler)))
+	mux.HandleFunc("/tareas/", observar("/tareas/{id}", conHeaders(tareaHandler)))
 	mux.HandleFunc("/heartbeat", conHeaders(heartbeatHandler))
+
+	// Prometheus lee las metricas de aqui cada pocos segundos.
+	// Ni /metrics ni /heartbeat pasan por observar(): el heartbeat lo llama
+	// el kubelet cada 5 segundos y llenaria Jaeger de trazas sin interes.
+	mux.HandleFunc("/metrics", metricasHandler)
 
 	log.Printf("servicio tareas [%s] escuchando en :%s", instanciaID, puerto)
 	log.Fatal(http.ListenAndServe(":"+puerto, mux))

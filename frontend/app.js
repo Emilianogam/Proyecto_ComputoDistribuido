@@ -54,7 +54,7 @@ async function descubrirReplicas() {
     encontrados[servicio] = {};
     // Seis vueltas por servicio: suficiente para que el reparto del cluster
     // toque las tres replicas.
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 20; i++) {
       try {
         const { instancia, nodo } = await peticion("/" + servicio);
         encontrados[servicio][instancia] = nodo;

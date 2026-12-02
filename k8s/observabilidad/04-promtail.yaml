@@ -1,0 +1,177 @@
+# ---------------------------------------------------------------------------
+# PILAR LOGS: Promtail, el recolector
+# ---------------------------------------------------------------------------
+# Promtail es un DaemonSet: Kubernetes pone una copia en CADA nodo, no tres
+# copias en cualquier lado. Tiene sentido porque su trabajo es leer los
+# archivos de log del nodo donde esta.
+#
+# Cadena completa del pilar de logs:
+#   el servicio imprime JSON  ->  el nodo lo guarda en /var/log/pods
+#   ->  Promtail lo lee y lo etiqueta  ->  se lo manda a Loki
+#   ->  Grafana lo consulta
+#
+# Como los servicios ya imprimen JSON, Promtail puede sacar los campos
+# (servicio, codigo, trace_id) en lugar de guardar una linea de texto suelta.
+
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: promtail
+  namespace: observabilidad
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: promtail-lector
+rules:
+  - apiGroups: [""]
+    resources: ["nodes", "nodes/proxy", "services", "endpoints", "pods"]
+    verbs: ["get", "list", "watch"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: promtail-lector
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: promtail-lector
+subjects:
+  - kind: ServiceAccount
+    name: promtail
+    namespace: observabilidad
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: promtail-config
+  namespace: observabilidad
+data:
+  promtail.yaml: |
+    server:
+      http_listen_port: 9080
+      log_level: warn
+
+    positions:
+      # Donde va por cada archivo, para no releer todo si se reinicia.
+      filename: /tmp/positions.yaml
+
+    clients:
+      - url: http://loki.observabilidad:3100/loki/api/v1/push
+
+    scrape_configs:
+      - job_name: pods
+        kubernetes_sd_configs:
+          - role: pod
+
+        pipeline_stages:
+          # 1. Quita la envoltura que le pone el runtime de contenedores a
+          #    cada linea (fecha, flujo, etc.) y deja el mensaje original.
+          - cri: {}
+
+          # 2. El mensaje original es el JSON que imprime slog. Se sacan los
+          #    campos que interesan.
+          - json:
+              expressions:
+                servicio: servicio
+                instancia: instancia
+                nivel: level
+                mensaje: msg
+                codigo: codigo
+                ruta: ruta
+                trace_id: trace_id
+
+          # 3. Solo servicio y nivel se vuelven etiquetas. trace_id NO: hay
+          #    uno distinto por peticion y Loki se ahogaria. Ese se busca al
+          #    momento de consultar.
+          - labels:
+              servicio:
+              nivel:
+
+        relabel_configs:
+          # Solo los pods del namespace de la aplicacion.
+          - source_labels: [__meta_kubernetes_namespace]
+            action: keep
+            regex: distribuidos
+
+          # El proxy de Linkerd tambien escribe logs; se descartan para que
+          # no tapen los de la aplicacion.
+          - source_labels: [__meta_kubernetes_pod_container_name]
+            action: drop
+            regex: linkerd-proxy|linkerd-init
+
+          - source_labels: [__meta_kubernetes_pod_label_app]
+            target_label: app
+          - source_labels: [__meta_kubernetes_pod_name]
+            target_label: pod
+          - source_labels: [__meta_kubernetes_pod_node_name]
+            target_label: nodo_k8s
+          - source_labels: [__meta_kubernetes_namespace]
+            target_label: namespace
+
+          # Arma la ruta real del archivo de log dentro del nodo.
+          - source_labels:
+              - __meta_kubernetes_pod_uid
+              - __meta_kubernetes_pod_container_name
+            target_label: __path__
+            separator: /
+            replacement: /var/log/pods/*$1/*.log
+
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: promtail
+  namespace: observabilidad
+  labels:
+    app: promtail
+spec:
+  selector:
+    matchLabels:
+      app: promtail
+  template:
+    metadata:
+      labels:
+        app: promtail
+      annotations:
+        # Promtail lee archivos del nodo, no habla con otros servicios.
+        # No necesita proxy y asi se ahorra memoria en los tres nodos.
+        linkerd.io/inject: disabled
+    spec:
+      serviceAccountName: promtail
+      containers:
+        - name: promtail
+          image: grafana/promtail:3.3.0
+          imagePullPolicy: IfNotPresent
+          args:
+            - -config.file=/etc/promtail/promtail.yaml
+          env:
+            - name: HOSTNAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          volumeMounts:
+            - name: config
+              mountPath: /etc/promtail
+            - name: logs
+              mountPath: /var/log/pods
+              readOnly: true
+          resources:
+            requests:
+              memory: "32Mi"
+              cpu: "10m"
+            limits:
+              memory: "128Mi"
+      volumes:
+        - name: config
+          configMap:
+            name: promtail-config
+        - name: logs
+          hostPath:
+            path: /var/log/pods
+      tolerations:
+        # Para que tambien corra en el nodo de control.
+        - operator: Exists

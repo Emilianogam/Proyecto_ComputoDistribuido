@@ -33,7 +33,13 @@ func direccion(variable, porDefecto string) string {
 // conectar abre una conexion gRPC sin TLS, que es lo correcto aqui porque
 // el trafico nunca sale de la red interna de Docker.
 func conectar(destino string) (*grpc.ClientConn, error) {
-	return grpc.NewClient(destino, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	// El interceptor del cliente mete la cabecera traceparent en los
+	// metadatos de cada llamada. Sin eso, el servicio del otro lado
+	// empezaria una traza nueva y no se veria el recorrido completo.
+	return grpc.NewClient(destino,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithUnaryInterceptor(interceptorGRPCCliente),
+	)
 }
 
 // contarUsuarios llama al RPC Contar del servicio de usuarios.

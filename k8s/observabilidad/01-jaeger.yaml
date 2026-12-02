@@ -1,0 +1,79 @@
+# ---------------------------------------------------------------------------
+# PILAR TRAZAS: Jaeger
+# ---------------------------------------------------------------------------
+# Jaeger recibe los spans que mandan los servicios y los junta por trace_id
+# para dibujar el recorrido completo de cada peticion.
+#
+# Los servicios le mandan los spans en OTLP sobre HTTP, al puerto 4318. OTLP
+# es el protocolo estandar de OpenTelemetry; el exportador esta escrito a
+# mano en observabilidad.go.
+#
+# Esta version guarda las trazas en memoria. Es lo correcto para una demo:
+# arranca al instante y no necesita disco. Al reiniciarse se pierden.
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jaeger
+  namespace: observabilidad
+  labels:
+    app: jaeger
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: jaeger
+  template:
+    metadata:
+      labels:
+        app: jaeger
+    spec:
+      containers:
+        - name: jaeger
+          image: jaegertracing/all-in-one:1.62.0
+          imagePullPolicy: IfNotPresent
+          env:
+            # Habilita la recepcion por OTLP, que viene apagada por defecto.
+            - name: COLLECTOR_OTLP_ENABLED
+              value: "true"
+            # Cuantas trazas guarda en memoria antes de tirar las viejas.
+            - name: MEMORY_MAX_TRACES
+              value: "5000"
+            # La interfaz se sirve detras de /jaeger/ porque se entra a ella
+            # a traves del gateway de nginx, no por un puerto propio.
+            - name: QUERY_BASE_PATH
+              value: /jaeger
+          ports:
+            - name: ui
+              containerPort: 16686
+            - name: otlp-http
+              containerPort: 4318
+          readinessProbe:
+            httpGet:
+              path: /jaeger/
+              port: ui
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests:
+              memory: "128Mi"
+              cpu: "50m"
+            limits:
+              memory: "512Mi"
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: jaeger
+  namespace: observabilidad
+spec:
+  selector:
+    app: jaeger
+  ports:
+    - name: ui
+      port: 16686
+      targetPort: ui
+    - name: otlp-http
+      port: 4318
+      targetPort: otlp-http

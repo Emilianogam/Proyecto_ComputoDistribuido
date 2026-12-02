@@ -1,0 +1,253 @@
+# ---------------------------------------------------------------------------
+# Grafana: los tres pilares en una sola pantalla
+# ---------------------------------------------------------------------------
+# Grafana no guarda datos. Es la cara visible: se conecta a las tres fuentes
+# y las muestra juntas.
+#
+#   Prometheus  ->  metricas
+#   Loki        ->  logs
+#   Jaeger      ->  trazas
+#
+# Las fuentes y el tablero no se configuran a mano desde la interfaz: van
+# declaradas en estos ConfigMaps. Eso es "provisioning", y significa que si
+# borro Grafana y la vuelvo a crear, queda exactamente igual.
+#
+# Se entra por http://localhost:8000/grafana/ a traves del gateway de nginx,
+# para no tener que abrir otro puerto en el cluster.
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-fuentes
+  namespace: observabilidad
+data:
+  fuentes.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        type: prometheus
+        uid: prometheus
+        access: proxy
+        url: http://prometheus.observabilidad:9090
+        isDefault: true
+
+      - name: Loki
+        type: loki
+        uid: loki
+        access: proxy
+        url: http://loki.observabilidad:3100
+        jsonData:
+          # Cuando un log traiga un trace_id, Grafana lo convierte en un
+          # enlace que abre esa traza en Jaeger. Ese salto de un log a su
+          # traza es lo que hace que los tres pilares sirvan juntos.
+          derivedFields:
+            - name: TraceID
+              matcherType: label
+              matcherRegex: trace_id
+              url: "$${__value.raw}"
+              datasourceUid: jaeger
+
+      - name: Jaeger
+        type: jaeger
+        uid: jaeger
+        access: proxy
+        url: http://jaeger.observabilidad:16686/jaeger
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-proveedor
+  namespace: observabilidad
+data:
+  proveedor.yaml: |
+    apiVersion: 1
+    providers:
+      - name: distribuidos
+        folder: ""
+        type: file
+        options:
+          path: /var/lib/grafana/dashboards
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-tablero
+  namespace: observabilidad
+data:
+  distribuidos.json: |
+    {
+      "title": "Sistema distribuido",
+      "uid": "distribuidos",
+      "timezone": "browser",
+      "refresh": "10s",
+      "time": { "from": "now-30m", "to": "now" },
+      "panels": [
+        {
+          "type": "timeseries",
+          "title": "Peticiones por segundo, por servicio",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+          "targets": [
+            {
+              "expr": "sum by (servicio) (rate(peticiones_http_total[1m]))",
+              "legendFormat": "{{servicio}}"
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Latencia promedio por servicio (segundos)",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+          "targets": [
+            {
+              "expr": "sum by (servicio) (rate(duracion_http_segundos_total[1m])) / sum by (servicio) (rate(peticiones_http_total[1m]))",
+              "legendFormat": "{{servicio}}"
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Reparto entre replicas (peticiones por segundo, por pod)",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+          "targets": [
+            {
+              "expr": "sum by (pod) (rate(peticiones_http_total[1m]))",
+              "legendFormat": "{{pod}}"
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Llamadas gRPC entre servicios, por segundo",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+          "targets": [
+            {
+              "expr": "sum by (servicio, metodo) (rate(peticiones_grpc_total[1m]))",
+              "legendFormat": "{{servicio}} {{metodo}}"
+            }
+          ]
+        },
+        {
+          "type": "stat",
+          "title": "Peticiones atendidas en total",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "gridPos": { "h": 5, "w": 6, "x": 0, "y": 16 },
+          "targets": [
+            { "expr": "sum(peticiones_http_total)" }
+          ]
+        },
+        {
+          "type": "stat",
+          "title": "Replicas respondiendo",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "gridPos": { "h": 5, "w": 6, "x": 6, "y": 16 },
+          "targets": [
+            { "expr": "count(count by (pod) (peticiones_en_curso))" }
+          ]
+        },
+        {
+          "type": "logs",
+          "title": "Logs de los tres servicios",
+          "datasource": { "type": "loki", "uid": "loki" },
+          "gridPos": { "h": 10, "w": 24, "x": 0, "y": 21 },
+          "options": { "showTime": true, "wrapLogMessage": true },
+          "targets": [
+            {
+              "expr": "{namespace=\"distribuidos\", app=~\"usuarios|tareas|categorias\"} | json | line_format \"{{.servicio}}  {{.instancia}}  {{.metodo}} {{.ruta}} -> {{.codigo}}  {{.ms}}ms  trace={{.trace_id}}\""
+            }
+          ]
+        }
+      ]
+    }
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana
+  namespace: observabilidad
+  labels:
+    app: grafana
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: grafana
+  template:
+    metadata:
+      labels:
+        app: grafana
+    spec:
+      containers:
+        - name: grafana
+          image: grafana/grafana:11.4.0
+          imagePullPolicy: IfNotPresent
+          env:
+            # Se sirve detras de /grafana/ porque se entra por el gateway.
+            - name: GF_SERVER_ROOT_URL
+              value: http://localhost:8000/grafana/
+            - name: GF_SERVER_SERVE_FROM_SUB_PATH
+              value: "true"
+            # Sin pantalla de login: es una demo local, no hay nada que
+            # proteger y asi no hay que perder tiempo escribiendo claves.
+            - name: GF_AUTH_ANONYMOUS_ENABLED
+              value: "true"
+            - name: GF_AUTH_ANONYMOUS_ORG_ROLE
+              value: Admin
+            - name: GF_AUTH_DISABLE_LOGIN_FORM
+              value: "true"
+            - name: GF_USERS_DEFAULT_THEME
+              value: light
+            - name: GF_ANALYTICS_REPORTING_ENABLED
+              value: "false"
+          ports:
+            - name: http
+              containerPort: 3000
+          volumeMounts:
+            - name: fuentes
+              mountPath: /etc/grafana/provisioning/datasources
+            - name: proveedor
+              mountPath: /etc/grafana/provisioning/dashboards
+            - name: tablero
+              mountPath: /var/lib/grafana/dashboards
+          readinessProbe:
+            httpGet:
+              path: /grafana/api/health
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          resources:
+            requests:
+              memory: "96Mi"
+              cpu: "50m"
+            limits:
+              memory: "384Mi"
+      volumes:
+        - name: fuentes
+          configMap:
+            name: grafana-fuentes
+        - name: proveedor
+          configMap:
+            name: grafana-proveedor
+        - name: tablero
+          configMap:
+            name: grafana-tablero
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: grafana
+  namespace: observabilidad
+spec:
+  selector:
+    app: grafana
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http

@@ -1,0 +1,12 @@
+# Las herramientas de observabilidad viven en su propio namespace, separadas
+# de la aplicacion. Asi se pueden borrar o reinstalar sin tocar los servicios.
+#
+# Tambien lleva la anotacion de Linkerd: el trafico de observabilidad va
+# cifrado igual que el de la aplicacion. Prometheus raspa metricas por mTLS.
+
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: observabilidad
+  annotations:
+    linkerd.io/inject: enabled
